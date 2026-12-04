@@ -40,12 +40,10 @@ create table if not exists permits (
 create table if not exists bookings (
   id         uuid primary key default gen_random_uuid(),
   day        date not null,
-  permit_id  int  not null references permits(id),
   member_id  uuid not null references members(id) on delete cascade,
   vehicle_id uuid not null references vehicles(id) on delete cascade,
   created_at timestamptz not null default now(),
-  unique (day, permit_id),            -- en bil per plats och dag
-  unique (day, member_id)             -- en plats per person och dag
+  unique (day, member_id)             -- en plats per person och dag (platserna är inte numrerade)
 );
 
 create table if not exists notifications_log (
@@ -93,8 +91,8 @@ begin
     'members',  coalesce((select json_agg(m order by m.name) from (select id, name, is_admin from members where active) m), '[]'),
     'vehicles', coalesce((select json_agg(v order by v.plate) from (select id, member_id, plate from vehicles) v), '[]'),
     'permits',  coalesce((select json_agg(p order by p.id) from (select id, name, current_plate, updated_at from permits) p), '[]'),
-    'bookings', coalesce((select json_agg(b order by b.day, b.permit_id) from (
-                  select id, day, permit_id, member_id, vehicle_id, created_at
+    'bookings', coalesce((select json_agg(b order by b.day, b.created_at, b.id) from (
+                  select id, day, member_id, vehicle_id, created_at
                   from bookings where day between park_today() - 1 and park_today() + 7) b), '[]')
   );
 end $$;
@@ -133,10 +131,10 @@ begin
   delete from vehicles where id = p_vehicle and member_id = p_member;
 end $$;
 
--- Först till kvarn: tar lägsta lediga plats. Bokning går för idag och imorgon.
+-- Först till kvarn: en plats ur poolen. Bokning går för idag och imorgon.
 create or replace function park_book(p_code text, p_member uuid, p_vehicle uuid, p_day date) returns json
 language plpgsql security definer set search_path = public, extensions as $$
-declare free_permit int; new_id uuid;
+declare new_id uuid;
 begin
   perform park_check_code(p_code);
   if p_day < park_today() or p_day > park_today() + 1 then
@@ -145,21 +143,17 @@ begin
   if not exists (select 1 from vehicles where id = p_vehicle and member_id = p_member) then
     raise exception 'Bilen tillhör inte dig';
   end if;
+  -- Lås så att två personer inte tar sista platsen samtidigt
+  perform pg_advisory_xact_lock(hashtext('park_book_' || p_day::text));
   if exists (select 1 from bookings where day = p_day and member_id = p_member) then
     raise exception 'Du har redan en plats den dagen';
   end if;
-  -- Lås för att två personer inte ska få samma plats samtidigt
-  perform pg_advisory_xact_lock(hashtext('park_book_' || p_day::text));
-  -- Föredra en plats där bilen redan ligger registrerad (då behövs ingen ändring)
-  select p.id into free_permit
-    from permits p
-   where not exists (select 1 from bookings b where b.day = p_day and b.permit_id = p.id)
-   order by (p.current_plate = (select plate from vehicles where id = p_vehicle)) desc nulls last, p.id
-   limit 1;
-  if free_permit is null then raise exception 'Alla platser är redan bokade'; end if;
-  insert into bookings(day, permit_id, member_id, vehicle_id)
-    values (p_day, free_permit, p_member, p_vehicle) returning id into new_id;
-  return json_build_object('id', new_id, 'permit_id', free_permit);
+  if (select count(*) from bookings where day = p_day) >= (select count(*) from permits) then
+    raise exception 'Alla platser är redan bokade';
+  end if;
+  insert into bookings(day, member_id, vehicle_id)
+    values (p_day, p_member, p_vehicle) returning id into new_id;
+  return json_build_object('id', new_id);
 end $$;
 
 create or replace function park_cancel(p_code text, p_member uuid, p_booking uuid) returns void
@@ -184,20 +178,70 @@ begin
    where id = p_permit;
 end $$;
 
+create or replace function park_day_plan(p_day date, p_exclude uuid default null)
+returns table(booking_id uuid, permit_no int, permit_name text, from_plate text, to_plate text, member_name text)
+language plpgsql stable security definer set search_path = public as $$
+declare
+  r record;
+  pid int;
+  used int[] := '{}';
+  rest uuid[] := '{}';
+begin
+  -- 1) Bilar som redan ligger registrerade behåller sitt tillstånd
+  for r in
+    select bk.id, v.plate, m.name
+      from bookings bk
+      join vehicles v on v.id = bk.vehicle_id
+      join members  m on m.id = bk.member_id
+     where bk.day = p_day and bk.id is distinct from p_exclude
+     order by bk.created_at, bk.id
+  loop
+    select p.id into pid from permits p
+     where p.current_plate = r.plate and not (p.id = any(used))
+     order by p.id limit 1;
+    if pid is null then
+      rest := rest || r.id;
+    else
+      used := used || pid;
+      select r.id, p.id, p.name, p.current_plate, r.plate, r.name
+        into booking_id, permit_no, permit_name, from_plate, to_plate, member_name
+        from permits p where p.id = pid;
+      return next;
+    end if;
+  end loop;
+
+  -- 2) Övriga bilar i bokningsordning på de tillstånd som är kvar
+  for r in
+    select bk.id, v.plate, m.name
+      from bookings bk
+      join vehicles v on v.id = bk.vehicle_id
+      join members  m on m.id = bk.member_id
+     where bk.id = any(rest)
+     order by bk.created_at, bk.id
+  loop
+    pid := null;
+    select p.id into pid from permits p where not (p.id = any(used)) order by p.id limit 1;
+    if pid is not null then used := used || pid; end if;
+    booking_id := r.id; to_plate := r.plate; member_name := r.name;
+    permit_no := pid; permit_name := null; from_plate := null;
+    if pid is not null then
+      select p.name, p.current_plate into permit_name, from_plate from permits p where p.id = pid;
+    end if;
+    return next;
+  end loop;
+end $$;
+
 -- Lista över ändringar som behöver göras för en dag (används av notisen)
 create or replace function park_pending_changes(p_day date default null) returns table(permit text, from_plate text, to_plate text, member text)
 language sql stable security definer set search_path = public as $$
-  select p.name, p.current_plate, v.plate, m.name
-    from bookings b
-    join permits  p on p.id = b.permit_id
-    join vehicles v on v.id = b.vehicle_id
-    join members  m on m.id = b.member_id
-   where b.day = coalesce(p_day, park_today() + 1)
-     and v.plate is distinct from p.current_plate
-   order by p.id
+  select x.permit_name, x.from_plate, x.to_plate, x.member_name
+    from park_day_plan(coalesce(p_day, park_today() + 1)) x
+   where x.permit_no is not null and x.to_plate is distinct from x.from_plate
+   order by x.permit_no
 $$;
 
 revoke all on function park_pending_changes(date) from public, anon, authenticated;
+revoke all on function park_day_plan(date, uuid) from public, anon, authenticated;
 revoke all on function park_check_code(text) from public, anon, authenticated;
 
 grant execute on function park_state(text)                          to anon;
