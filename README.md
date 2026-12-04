@@ -37,7 +37,7 @@ som behöver bytas i garagets parkeringssystem.
    Tips: "Lägg till på hemskärmen" i mobilen så blir det som en app.
 
 ## Notis till Claes (Teams)
-- Kl 18 svensk tid postas en sammanfattning i Teams-gruppchatten om något regnummer behöver bytas till imorgon.
+- Kl 18 svensk tid (utom fredag och lördag kväll) postas en sammanfattning i Teams-gruppchatten om något regnummer behöver bytas till imorgon.
 - Är exakt samma bilar bokade imorgon som idag (och inget behöver bytas) postas i stället en kort bekräftelse: "samma bilar står kvar".
 - Bokningar som görs efter kl 18 för imorgon, eller för idag, postas direkt (hela dagens lista, om bokningen ändrat den).
 - När Claes tryckt **Klart, jag har ändrat** postas en bekräftelse i samma chatt (vilken plats, gammalt → nytt regnummer, vem som står där). Migration `20261124080000_teams_bekraftelse.sql`.
