@@ -218,9 +218,9 @@ class DemoStore {
       { id: 2, name: "Tillstånd 2", current_plate: "DEF456", updated_at: null }
     ];
     const B = [
-      { id: id(), day: t, permit_id: 1, member_id: "m2", vehicle_id: "v2", created_at: new Date().toISOString() },
-      { id: id(), day: t, permit_id: 2, member_id: "m1", vehicle_id: "v1", created_at: new Date().toISOString() },
-      { id: id(), day: tm, permit_id: 2, member_id: "m3", vehicle_id: "v3", created_at: new Date().toISOString() }
+      { id: id(), day: t, member_id: "m2", vehicle_id: "v2", created_at: new Date().toISOString() },
+      { id: id(), day: t, member_id: "m1", vehicle_id: "v1", created_at: new Date().toISOString() },
+      { id: id(), day: tm, member_id: "m3", vehicle_id: "v3", created_at: new Date().toISOString() }
     ];
     return { members: M, vehicles: V, permits: P, bookings: B };
   }
@@ -248,11 +248,8 @@ class DemoStore {
     const t = todayStr();
     if (day < t || day > addDays(t, 1)) throw new Error("Du kan bara boka för idag eller imorgon");
     if (this.db.bookings.some(b => b.day === day && b.member_id === mid)) throw new Error("Du har redan en plats den dagen");
-    const plate = this.db.vehicles.find(v => v.id === vid)?.plate;
-    const free = this.db.permits.filter(p => !this.db.bookings.some(b => b.day === day && b.permit_id === p.id))
-      .sort((a, b) => (b.current_plate === plate) - (a.current_plate === plate) || a.id - b.id);
-    if (!free.length) throw new Error("Alla platser är redan bokade");
-    this.db.bookings.push({ id: "b" + Date.now(), day, permit_id: free[0].id, member_id: mid, vehicle_id: vid, created_at: new Date().toISOString() });
+    if (this.db.bookings.filter(b => b.day === day).length >= this.db.permits.length) throw new Error("Alla platser är redan bokade");
+    this.db.bookings.push({ id: "b" + Date.now(), day, member_id: mid, vehicle_id: vid, created_at: new Date().toISOString() });
     this.save();
   }
   async cancel(mid, bid) {
@@ -298,9 +295,22 @@ const member = id => S.members.find(m => m.id === id);
 const vehicle = id => S.vehicles.find(v => v.id === id);
 const myVehicles = () => S.vehicles.filter(v => v.member_id === me);
 const isAdmin = () => !!member(me)?.is_admin;
+// Platserna är inte numrerade: en bokning är "en plats" ur poolen. Vilket tillstånd i garagets
+// system bilen hamnar på räknas ut här (samma regel som park_day_plan i databasen):
+// en bil som redan ligger registrerad behåller sitt tillstånd, övriga får de lediga i bokningsordning.
+const dayBookings = day => S.bookings.filter(b => b.day === day)
+  .sort((a, b) => (a.created_at || "").localeCompare(b.created_at || "") || String(a.id).localeCompare(String(b.id)));
 function changesFor(day) {
+  const assigned = new Map();                       // permit id -> booking
+  const rest = [];
+  for (const b of dayBookings(day)) {
+    const plate = vehicle(b.vehicle_id)?.plate;
+    const p = S.permits.find(p => p.current_plate === plate && !assigned.has(p.id));
+    if (p) assigned.set(p.id, b); else rest.push(b);
+  }
+  for (const p of S.permits) if (!assigned.has(p.id) && rest.length) assigned.set(p.id, rest.shift());
   return S.permits.map(p => {
-    const b = S.bookings.find(x => x.day === day && x.permit_id === p.id);
+    const b = assigned.get(p.id);
     const plate = b ? vehicle(b.vehicle_id)?.plate : null;
     return { permit: p, booking: b, plate, who: b ? member(b.member_id)?.name : null, needed: !!plate && plate !== p.current_plate };
   });
@@ -371,11 +381,13 @@ function bindWho() {
 const myVehiclesFor = id => S.vehicles.some(v => v.member_id === id);
 
 function dayCard(day, label, isTomorrow) {
-  const rows = changesFor(day);
-  const mine = S.bookings.find(b => b.day === day && b.member_id === me);
-  const free = rows.filter(r => !r.booking).length;
+  const booked = dayBookings(day);
+  const total = S.permits.length;
+  const mine = booked.find(b => b.member_id === me);
+  const free = Math.max(0, total - booked.length);
+  const spots = [...booked, ...Array(free).fill(null)];
   const cars = myVehicles();
-  const status = free ? `<span class="chip ok">${free} av ${rows.length} lediga</span>` : `<span class="chip bad">Fullbokat</span>`;
+  const status = free ? `<span class="chip ok">${free} av ${total} lediga</span>` : `<span class="chip bad">Fullbokat</span>`;
   let action = "";
   if (mine) {
     action = `<button class="btn danger full" data-cancel="${esc(mine.id)}">Avboka min plats ${isTomorrow ? "imorgon" : "idag"}</button>`;
@@ -388,9 +400,9 @@ function dayCard(day, label, isTomorrow) {
   }
   return `<section class="day" aria-label="${label}">
     <div class="day-head"><div><h3>${label}</h3><div class="date">${fmtDate(day)}</div></div>${status}</div>
-    <div class="spots">${rows.map(r => `<div class="spot${r.booking ? " taken" : ""}${r.booking?.member_id === me ? " mine" : ""}">
-      <div class="spot-no" aria-label="Plats ${r.permit.id}">${r.permit.id}</div>
-      <div class="spot-info"><span class="spot-label">Plats ${r.permit.id}</span>${r.booking ? `<span class="name">${esc(r.who)}${r.booking.member_id === me ? " (du)" : ""}</span>${plateHtml(r.plate)}` : `<span class="free">Ledig</span>`}</div>
+    <div class="spots">${spots.map(b => `<div class="spot${b ? " taken" : ""}${b?.member_id === me ? " mine" : ""}">
+      <div class="spot-no" aria-hidden="true">P</div>
+      <div class="spot-info"><span class="spot-label">${b ? "Bokad plats" : "Plats"}</span>${b ? `<span class="name">${esc(member(b.member_id)?.name)}${b.member_id === me ? " (du)" : ""}</span>${plateHtml(vehicle(b.vehicle_id)?.plate)}` : `<span class="free">Ledig</span>`}</div>
       <div></div></div>`).join("")}</div>
     ${action}</section>`;
 }
@@ -401,6 +413,7 @@ function viewBook() {
     <div class="card"><div class="eyebrow">Så funkar det</div><ul class="rules">
       <li>Boka dagen innan. Först till kvarn gäller.</li>
       <li>En plats per person och dag. Avboka om planerna ändras.</li>
+      <li>Platserna är inte numrerade. Ställ dig på någon av våra platser.</li>
       <li>Platserna gäller per registreringsnummer, så Claes byter regnummer i parkeringssystemet när någon ny ska stå där.</li>
       <li>Parkera på plan 2, nedre plan.</li></ul></div>`;
 }

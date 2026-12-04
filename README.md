@@ -17,7 +17,10 @@ som behöver bytas i garagets parkeringssystem.
 ## Regler som är inbyggda
 - Bokning går för **idag och imorgon**. Först till kvarn, en plats per person och dag.
 - Två platser ("tillstånd") som standard. Fler läggs till med en rad i tabellen `permits`.
-- Om en ledig plats redan har ens regnummer registrerat väljs den först, så att Claes slipper byta.
+- **Platserna är inte numrerade.** En bokning gäller "en plats" ur poolen och kapaciteten räknas per dag.
+  Vilket tillstånd i garagets system en bil hamnar på räknas ut (`park_day_plan` i databasen, `changesFor` i appen):
+  en bil som redan ligger registrerad behåller sitt tillstånd, övriga bilar får de lediga i bokningsordning.
+  Då blir det inga onödiga byten bara för att någon bokade "fel" plats.
 - Varje plats har ett "regnummer i systemet". Står det något annat på morgondagens bokning
   hamnar det i Claes lista **Att ändra**. När han bytt i garagets system trycker han **Klart**.
 - Ingen bokning en dag = inget byte behövs, regnumret ligger kvar.
@@ -35,7 +38,8 @@ som behöver bytas i garagets parkeringssystem.
 
 ## Notis till Claes (Teams)
 - Kl 18 svensk tid postas en sammanfattning i Teams-gruppchatten om något regnummer behöver bytas till imorgon.
-- Bokningar som görs efter kl 18 för imorgon, eller för idag, postas direkt.
+- Är exakt samma bilar bokade imorgon som idag (och inget behöver bytas) postas i stället en kort bekräftelse: "samma bilar står kvar".
+- Bokningar som görs efter kl 18 för imorgon, eller för idag, postas direkt (hela dagens lista, om bokningen ändrat den).
 - När Claes tryckt **Klart, jag har ändrat** postas en bekräftelse i samma chatt (vilken plats, gammalt → nytt regnummer, vem som står där). Migration `20261124080000_teams_bekraftelse.sql`.
 - Byggt med `pg_cron` + `pg_net` i databasen (migration `20261116180000_teams_notis.sql`).
 - Webhook-länken från Teams Workflows ligger i Supabase Vault som `teams_webhook_url`, inte i git:
