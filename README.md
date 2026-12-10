@@ -1,6 +1,6 @@
 # ParkeringsApp – Sundstorgsgaraget plan 2
 
-Mobilwebbapp där kollegorna bokar de två p-platserna dagen innan (först till kvarn),
+Mobilwebbapp där kollegorna bokar de tre p-platserna dagen innan (först till kvarn),
 registrerar sina regnummer (flera per person går bra) och där Claes ser vilka regnummer
 som behöver bytas i garagets parkeringssystem.
 
@@ -16,7 +16,7 @@ som behöver bytas i garagets parkeringssystem.
 
 ## Regler som är inbyggda
 - Bokning går för **idag och imorgon**. Först till kvarn, en plats per person och dag.
-- Två platser ("tillstånd") som standard. Fler läggs till med en rad i tabellen `permits`.
+- Tre platser ("tillstånd") sedan 2026-12-10 (migration `20261210170000_tredje_platsen.sql`). Fler läggs till med en rad i tabellen `permits`.
 - **Platserna är inte numrerade.** En bokning gäller "en plats" ur poolen och kapaciteten räknas per dag.
   Vilket tillstånd i garagets system en bil hamnar på räknas ut (`park_day_plan` i databasen, `changesFor` i appen):
   en bil som redan ligger registrerad behåller sitt tillstånd, övriga bilar får de lediga i bokningsordning.
