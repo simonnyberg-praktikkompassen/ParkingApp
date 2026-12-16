@@ -8,8 +8,8 @@
 //
 // Secrets (supabase secrets set ...):
 //   GIANTLEAP_USER, GIANTLEAP_PASSWORD  inloggning till portalen (testkontot)
-//   GIANTLEAP_AGREEMENTS                avtals-id:n som får röras, kommaseparerade (vitlista)
-//   GARAGE_SYNC_SECRET                  delad nyckel, samma som 'garage_sync_secret' i Vault
+//   GIANTLEAP_AGREEMENTS                (valfri) avtals-id:n som får röras, kommaseparerade. Standard: DEFAULT_AGREEMENTS
+//   GARAGE_SYNC_SECRET                  (valfri) delad nyckel. Saknas den läses 'garage_sync_secret' ur Vault
 //   GIANTLEAP_ALLOW_WRITE               utelämna (eller 'false') = får aldrig skriva
 //
 // Anrop: POST {"slot": "evening" | "morning" | "inspect"} med header x-sync-secret.
@@ -25,6 +25,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const BASE = Deno.env.get("GIANTLEAP_BASE_URL") || "https://helsingborg-permit.giantleap.no/api/"; // överstyrs bara i test
+// De två avtalen i Sundstorgsgaraget (vitlista – inga andra avtal rörs)
+const DEFAULT_AGREEMENTS = ["ae7f916ca1ca358b01a22e7a60aa18d2", "ae7f916ca24087d701a27ef7b5780633"];
 const PLATE_RE = /^[A-ZÅÄÖ0-9]{2,8}$/;
 
 const env = (k: string) => Deno.env.get(k) ?? "";
@@ -89,13 +91,19 @@ function stockholmDate(offsetDays: number) {
 }
 
 Deno.serve(async (req) => {
-  const secret = env("GARAGE_SYNC_SECRET");
+  const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
+  let secret = env("GARAGE_SYNC_SECRET");
+  if (!secret) {
+    const { data } = await db.rpc("park_garage_sync_secret");
+    secret = typeof data === "string" ? data : "";
+  }
   if (!secret || req.headers.get("x-sync-secret") !== secret) return new Response("forbidden", { status: 403 });
 
   const { slot = "evening" } = await req.json().catch(() => ({}));
   if (!["evening", "morning", "inspect"].includes(slot)) return new Response("bad slot", { status: 400 });
 
-  const whitelist = env("GIANTLEAP_AGREEMENTS").split(",").map((s) => s.trim()).filter(Boolean);
+  const fromEnv = env("GIANTLEAP_AGREEMENTS").split(",").map((s) => s.trim()).filter(Boolean);
+  const whitelist = fromEnv.length ? fromEnv : DEFAULT_AGREEMENTS;
   const portal = new Portal();
 
   // inspect: bara läs avtalen, inget annat
@@ -115,7 +123,6 @@ Deno.serve(async (req) => {
     }
   }
 
-  const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
   const { data: cfg } = await db.from("app_config").select("value").eq("key", "garage_sync_mode").maybeSingle();
   const mode = cfg?.value ?? "off";
   if (mode === "off") return Response.json({ ok: true, skipped: "mode off" });

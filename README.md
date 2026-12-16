@@ -60,26 +60,20 @@ Migration `20261216190000_garageportal_synk.sql`.
 - Skyddsräcken: bara avtal i vitlistan `GIANTLEAP_AGREEMENTS`, aldrig tom lista, aldrig fler än `maxPlateNumbers`, bara giltiga regnummer, läser tillbaka efter sparning.
 - Av/på: `update app_config set value = 'off' where key = 'garage_sync_mode';` (`dry` = torrkörning).
 
-### Sätta upp (på Macen, i ~/ParkingApp)
-```sh
-git pull && supabase db push --remote
-S=$(openssl rand -hex 24); echo "$S"     # spara, behövs i Vault nedan
-supabase secrets set GARAGE_SYNC_SECRET="$S" \
-  GIANTLEAP_AGREEMENTS=ae7f916ca1ca358b01a22e7a60aa18d2,ae7f916ca24087d701a27ef7b5780633 \
-  GIANTLEAP_USER='<testkontots e-post>' GIANTLEAP_PASSWORD='<lösenord>'
-supabase functions deploy garage-sync --no-verify-jwt
-# Läs avtalen (bara läsning, ingen Teams):
-curl -s -X POST https://sntuuntgoyagccpvtpvf.supabase.co/functions/v1/garage-sync \
-  -H "x-sync-secret: $S" -d '{"slot":"inspect"}'
-```
-Sedan i SQL Editor:
+### Uppsatt 2026-12-16 (via Supabase-kopplingen i Claude, ingen terminal)
+- Migrationerna är körda och `garage-sync` är deployad (utan JWT-krav, funktionen kollar själv nyckeln).
+- Nyckeln (`garage_sync_secret`) och URL:en (`garage_sync_url`) ligger i Vault. Funktionen läser nyckeln därifrån.
+- Vitlistan med de två avtalen ligger i koden (`DEFAULT_AGREEMENTS`). `GIANTLEAP_AGREEMENTS` kan överstyra.
+- Inloggningen läggs in i dashboarden under Edge Functions → Secrets: `GIANTLEAP_USER` och `GIANTLEAP_PASSWORD`.
+- Läsa avtalen utan terminal (bara läsning):
 ```sql
-select vault.create_secret('https://sntuuntgoyagccpvtpvf.supabase.co/functions/v1/garage-sync', 'garage_sync_url', 'Garage-synk URL');
-select vault.create_secret('<S>', 'garage_sync_secret', 'Garage-synk nyckel');
--- Koppla tillstånden till avtalen (enligt inspect-svaret), t.ex.:
-update permits set giantleap_agreement = 'ae7f916ca1ca358b01a22e7a60aa18d2' where id in (1, 2);
-update permits set giantleap_agreement = 'ae7f916ca24087d701a27ef7b5780633' where id = 3;
--- Testkör direkt (torrkörning): 
-select park_garage_sync_call('evening', true);
+select net.http_post(url := (select decrypted_secret from vault.decrypted_secrets where name = 'garage_sync_url'),
+  body := '{"slot":"inspect"}'::jsonb,
+  headers := jsonb_build_object('Content-Type','application/json','x-sync-secret',
+             (select decrypted_secret from vault.decrypted_secrets where name = 'garage_sync_secret')),
+  timeout_milliseconds := 60000);
+-- svaret: select status_code, content from net._http_response order by id desc limit 1;
 ```
+- Koppla tillstånden: `update permits set giantleap_agreement = '<avtals-id>' where id in (...);`
+
 Portalens API är odokumenterat (läst ur portalens egen JavaScript) och kan ändras utan förvarning. Då kommer en felnotis i Teams och Claes byter som vanligt.
