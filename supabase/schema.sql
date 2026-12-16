@@ -261,7 +261,8 @@ on conflict (key) do nothing;
 
 insert into permits(id, name, current_plate) values
   (1, 'Tillstånd 1', null),
-  (2, 'Tillstånd 2', null)
+  (2, 'Tillstånd 2', null),
+  (3, 'Tillstånd 3', null)
 on conflict (id) do nothing;
 
 insert into members(name, is_admin) values
