@@ -48,7 +48,38 @@ som behöver bytas i garagets parkeringssystem.
 - Testa: `select park_post_teams('Test från ParkeringsApp', array['Det här är en testnotis.']);`
 - Skicka kvällens sammanfattning direkt: `select park_notify_changes(true);`
 
-## Automatisk ändring i parkeringssystemet
-Möjligt med webbläsarautomation (Claude i webbläsaren eller ett Playwright-skript) men kräver
-Claes inloggning, systemets adress och att leverantörens villkor tillåter automatiserad inloggning.
-Ej uppsatt ännu.
+## Synk mot garageportalen (Giantleap) – torrkörning
+Edge Function `supabase/functions/garage-sync` loggar in i https://helsingborg-permit.giantleap.no
+och jämför avtalens regnummerlistor med appens plan. **Den ändrar ingenting i portalen** så länge
+`app_config.garage_sync_mode` inte är `live` **och** secret `GIANTLEAP_ALLOW_WRITE=true` är satt (inget av dem är det).
+Migration `20261216190000_garageportal_synk.sql`.
+
+- **18:05** (slot `evening`, imorgon): postar i Teams vad som *skulle* ändras ("torrkörning, inget ändrat").
+- **06:00 mån–fre** (slot `morning`, idag): kontrollerar att portalen stämmer med dagens plan. Postar bara vid avvikelse.
+- Fel (inloggning, ändrat API, CAPTCHA) postas alltid i Teams. Varje körning loggas i `garage_sync_log`.
+- Skyddsräcken: bara avtal i vitlistan `GIANTLEAP_AGREEMENTS`, aldrig tom lista, aldrig fler än `maxPlateNumbers`, bara giltiga regnummer, läser tillbaka efter sparning.
+- Av/på: `update app_config set value = 'off' where key = 'garage_sync_mode';` (`dry` = torrkörning).
+
+### Sätta upp (på Macen, i ~/ParkingApp)
+```sh
+git pull && supabase db push --remote
+S=$(openssl rand -hex 24); echo "$S"     # spara, behövs i Vault nedan
+supabase secrets set GARAGE_SYNC_SECRET="$S" \
+  GIANTLEAP_AGREEMENTS=ae7f916ca1ca358b01a22e7a60aa18d2,ae7f916ca24087d701a27ef7b5780633 \
+  GIANTLEAP_USER='<testkontots e-post>' GIANTLEAP_PASSWORD='<lösenord>'
+supabase functions deploy garage-sync --no-verify-jwt
+# Läs avtalen (bara läsning, ingen Teams):
+curl -s -X POST https://sntuuntgoyagccpvtpvf.supabase.co/functions/v1/garage-sync \
+  -H "x-sync-secret: $S" -d '{"slot":"inspect"}'
+```
+Sedan i SQL Editor:
+```sql
+select vault.create_secret('https://sntuuntgoyagccpvtpvf.supabase.co/functions/v1/garage-sync', 'garage_sync_url', 'Garage-synk URL');
+select vault.create_secret('<S>', 'garage_sync_secret', 'Garage-synk nyckel');
+-- Koppla tillstånden till avtalen (enligt inspect-svaret), t.ex.:
+update permits set giantleap_agreement = 'ae7f916ca1ca358b01a22e7a60aa18d2' where id in (1, 2);
+update permits set giantleap_agreement = 'ae7f916ca24087d701a27ef7b5780633' where id = 3;
+-- Testkör direkt (torrkörning): 
+select park_garage_sync_call('evening', true);
+```
+Portalens API är odokumenterat (läst ur portalens egen JavaScript) och kan ändras utan förvarning. Då kommer en felnotis i Teams och Claes byter som vanligt.
