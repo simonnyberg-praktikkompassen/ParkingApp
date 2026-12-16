@@ -298,7 +298,7 @@ const myVehicles = () => S.vehicles.filter(v => v.member_id === me);
 const isAdmin = () => !!member(me)?.is_admin;
 // Platserna är inte numrerade: en bokning är "en plats" ur poolen. Vilket tillstånd i garagets
 // system bilen hamnar på räknas ut här (samma regel som park_day_plan i databasen):
-// en bil som redan ligger registrerad behåller sitt tillstånd, övriga får de lediga i bokningsordning.
+// en bil som redan ligger registrerad behåller sitt tillstånd, övriga får de lediga i bokningsordning, tomma tillstånd först.
 const dayBookings = day => S.bookings.filter(b => b.day === day)
   .sort((a, b) => (a.created_at || "").localeCompare(b.created_at || "") || String(a.id).localeCompare(String(b.id)));
 function changesFor(day) {
@@ -309,7 +309,9 @@ function changesFor(day) {
     const p = S.permits.find(p => p.current_plate === plate && !assigned.has(p.id));
     if (p) assigned.set(p.id, b); else rest.push(b);
   }
-  for (const p of S.permits) if (!assigned.has(p.id) && rest.length) assigned.set(p.id, rest.shift());
+  // Tomma tillstånd först, så att ingen annans regnummer byts ut i onödan
+  const free = S.permits.filter(p => !assigned.has(p.id)).sort((a, b) => (a.current_plate ? 1 : 0) - (b.current_plate ? 1 : 0) || a.id - b.id);
+  for (const p of free) if (rest.length) assigned.set(p.id, rest.shift());
   return S.permits.map(p => {
     const b = assigned.get(p.id);
     const plate = b ? vehicle(b.vehicle_id)?.plate : null;

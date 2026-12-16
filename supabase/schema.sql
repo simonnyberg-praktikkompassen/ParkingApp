@@ -220,7 +220,7 @@ begin
      order by bk.created_at, bk.id
   loop
     pid := null;
-    select p.id into pid from permits p where not (p.id = any(used)) order by p.id limit 1;
+    select p.id into pid from permits p where not (p.id = any(used)) order by (p.current_plate is not null), p.id limit 1;
     if pid is not null then used := used || pid; end if;
     booking_id := r.id; to_plate := r.plate; member_name := r.name;
     permit_no := pid; permit_name := null; from_plate := null;
