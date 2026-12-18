@@ -48,10 +48,12 @@ som behöver bytas i garagets parkeringssystem.
 - Testa: `select park_post_teams('Test från ParkeringsApp', array['Det här är en testnotis.']);`
 - Skicka kvällens sammanfattning direkt: `select park_notify_changes(true);`
 
-## Synk mot garageportalen (Giantleap) – torrkörning
+## Synk mot garageportalen (Giantleap) – skarpt läge sedan 2026-12-18
 Edge Function `supabase/functions/garage-sync` loggar in i https://helsingborg-permit.giantleap.no
-och jämför avtalens regnummerlistor med appens plan. **Den ändrar ingenting i portalen** så länge
-`app_config.garage_sync_mode` inte är `live` **och** secret `GIANTLEAP_ALLOW_WRITE=true` är satt (inget av dem är det).
+och jämför avtalens regnummerlistor med appens plan. Skarpt läge (`app_config.garage_sync_mode = 'live'` och secret `GIANTLEAP_ALLOW_WRITE=true`, båda satta 2026-12-18):
+kl 18:05 och vid sena bokningar byts regnummer direkt i portalen och en Klart-bekräftelse postas i Teams.
+Då skickas inte längre "byt X → Y"-listorna till Claes. Tillbaka till manuellt: sätt `garage_sync_mode` till `dry`.
+Migration `20261218130000_garagesynk_skarpt.sql`.
 Migration `20261216190000_garageportal_synk.sql`.
 
 - **18:05** (slot `evening`, imorgon): postar i Teams vad som *skulle* ändras ("torrkörning, inget ändrat").
