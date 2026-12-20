@@ -4,7 +4,7 @@
 // STANDARD ÄR TORRKÖRNING. Portalen skrivs bara om ALLA gäller:
 //   - app_config.garage_sync_mode = 'live'
 //   - secret GIANTLEAP_ALLOW_WRITE = 'true'
-//   - slot = 'evening', avtalet finns i GIANTLEAP_AGREEMENTS och listan klarar valideringen
+//   - slot = 'evening' eller 'late', avtalet finns i GIANTLEAP_AGREEMENTS och listan klarar valideringen
 //
 // Secrets (supabase secrets set ...):
 //   GIANTLEAP_USER, GIANTLEAP_PASSWORD  inloggning till portalen (testkontot)
@@ -12,7 +12,8 @@
 //   GARAGE_SYNC_SECRET                  (valfri) delad nyckel. Saknas den läses 'garage_sync_secret' ur Vault
 //   GIANTLEAP_ALLOW_WRITE               utelämna (eller 'false') = får aldrig skriva
 //
-// Anrop: POST {"slot": "evening" | "morning" | "inspect"} med header x-sync-secret.
+// Anrop: POST {"slot": "evening" | "morning" | "late" | "inspect", "day"?: "YYYY-MM-DD"} med header x-sync-secret.
+//   late: sen bokning, byter för "day" (idag eller imorgon) direkt.
 //   inspect: bara läser avtalen och returnerar dem som JSON (ingen Teams, ingen logg).
 //
 // Portalens API är odokumenterat (läst ur portalens egen JavaScript 2026-12-16):
@@ -99,8 +100,9 @@ Deno.serve(async (req) => {
   }
   if (!secret || req.headers.get("x-sync-secret") !== secret) return new Response("forbidden", { status: 403 });
 
-  const { slot = "evening" } = await req.json().catch(() => ({}));
-  if (!["evening", "morning", "inspect"].includes(slot)) return new Response("bad slot", { status: 400 });
+  const { slot = "evening", day: reqDay } = await req.json().catch(() => ({}));
+  if (!["evening", "morning", "late", "inspect"].includes(slot)) return new Response("bad slot", { status: 400 });
+  if (slot === "late" && ![stockholmDate(0), stockholmDate(1)].includes(reqDay)) return new Response("bad day", { status: 400 });
 
   const fromEnv = env("GIANTLEAP_AGREEMENTS").split(",").map((s) => s.trim()).filter(Boolean);
   const whitelist = fromEnv.length ? fromEnv : DEFAULT_AGREEMENTS;
@@ -126,13 +128,14 @@ Deno.serve(async (req) => {
   const { data: cfg } = await db.from("app_config").select("value").eq("key", "garage_sync_mode").maybeSingle();
   const mode = cfg?.value ?? "off";
   if (mode === "off") return Response.json({ ok: true, skipped: "mode off" });
-  const mayWrite = mode === "live" && env("GIANTLEAP_ALLOW_WRITE") === "true" && slot === "evening";
+  const mayWrite = mode === "live" && env("GIANTLEAP_ALLOW_WRITE") === "true" && (slot === "evening" || slot === "late");
 
-  const day = slot === "evening" ? stockholmDate(1) : stockholmDate(0);
+  const day: string = slot === "late" ? reqDay : slot === "evening" ? stockholmDate(1) : stockholmDate(0);
   const log = (row: Record<string, unknown>) => db.from("garage_sync_log").insert({ slot, day, mode: mayWrite ? "live" : "dry", ...row });
   const teams = (title: string, lines: string[]) => db.rpc("park_post_teams", { p_title: title, p_lines: lines });
 
   const report: string[] = [];
+  const done: string[] = [];   // rader för Klart-bekräftelsen
   let problems = 0, changes = 0;
 
   try {
@@ -183,7 +186,8 @@ Deno.serve(async (req) => {
           await portal.setPlates(w.agreement, want);
           const after = (await portal.agreement(w.agreement)).plateNumbers;
           if (!sameSet(after, want)) throw new Error(`sparat men portalen visar ${list(after)}`);
-          await db.rpc("park_garage_applied", { p_day: day, p_agreement: w.agreement });
+          const { data: lines } = await db.rpc("park_garage_apply", { p_day: day, p_agreement: w.agreement });
+          if (Array.isArray(lines)) done.push(...lines);
           changes++;
           await log({ agreement: w.agreement, portal: before, wanted: want, action: "changed", message: diff });
           report.push(`✅ ${label}: ändrat, ${diff} → ${list(want)}`);
@@ -204,12 +208,19 @@ Deno.serve(async (req) => {
     await portal.logout();
   }
 
-  // Teams: kvällen bara när något skulle ändras eller gick fel, morgonen bara vid avvikelse/fel
-  if (problems || changes) {
-    const title = problems
-      ? (slot === "morning" ? "Garageportalen stämmer inte med dagens bokningar" : "Garagesynk: något behöver kollas – byt manuellt")
-      : (mayWrite ? "Garageportalen uppdaterad" : "Garagesynk (torrkörning, inget ändrat)");
+  // Teams: bara när något ändrats/skulle ändras eller gick fel
+  const when = slot === "late" ? "Sen bokning" : slot === "morning" ? "Morgonkontroll" : "Garagesynk";
+  const clock = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Stockholm", hour: "2-digit", minute: "2-digit" }).format(new Date());
+  if (problems) {
+    const title = slot === "morning" ? "Garageportalen stämmer inte med dagens bokningar" : `${when}: något behöver kollas – byt manuellt`;
     await teams(title, report);
+  } else if (mayWrite && done.length) {
+    const title = done.length === 1
+      ? `Klart: ${done[0].replace(/^\*\*(.+?):\*\*.*$/, "$1")} ändrat i parkeringssystemet`
+      : `Klart: ${done.length} tillstånd ändrade i parkeringssystemet`;
+    await teams(title, [...done, `Ändrat automatiskt kl ${clock}${slot === "late" ? " (sen bokning)" : ""}.`]);
+  } else if (!mayWrite && changes) {
+    await teams(`${when} (torrkörning, inget ändrat)`, report);
   }
   return Response.json({ ok: problems === 0, slot, day, mode: mayWrite ? "live" : "dry", report });
 });
