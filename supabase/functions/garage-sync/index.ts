@@ -186,7 +186,7 @@ Deno.serve(async (req) => {
           await portal.setPlates(w.agreement, want);
           const after = (await portal.agreement(w.agreement)).plateNumbers;
           if (!sameSet(after, want)) throw new Error(`sparat men portalen visar ${list(after)}`);
-          const { data: lines } = await db.rpc("park_garage_applied", { p_day: day, p_agreement: w.agreement });
+          const { data: lines } = await db.rpc("park_garage_apply", { p_day: day, p_agreement: w.agreement });
           if (Array.isArray(lines)) done.push(...lines);
           changes++;
           await log({ agreement: w.agreement, portal: before, wanted: want, action: "changed", message: diff });

@@ -6,9 +6,9 @@
 --    Går synken inte att starta (Vault saknas e.d.) skickas de som förut, så Claes kan byta manuellt.
 --  * Tillbaka till manuellt: update app_config set value = 'dry' where key = 'garage_sync_mode';
 
+-- Nya namn (park_garage_apply, park_garage_sync_start) i stället för drop: de gamla funktionerna ligger kvar oanvända.
 -- Uppdaterar appens "regnummer i systemet" efter ett lyckat byte och returnerar raderna för Teams
-drop function if exists park_garage_applied(date, text);
-create or replace function park_garage_applied(p_day date, p_agreement text) returns text[]
+create or replace function park_garage_apply(p_day date, p_agreement text) returns text[]
 language plpgsql security definer set search_path = public as $$
 declare lines text[];
 begin
@@ -25,8 +25,8 @@ begin
      and x.to_plate is distinct from p.current_plate;
   return lines;
 end $$;
-revoke all on function park_garage_applied(date, text) from public, anon, authenticated;
-grant execute on function park_garage_applied(date, text) to service_role;
+revoke all on function park_garage_apply(date, text) from public, anon, authenticated;
+grant execute on function park_garage_apply(date, text) to service_role;
 
 create or replace function park_garage_live() returns boolean
 language sql stable security definer set search_path = public as $$
@@ -34,8 +34,7 @@ language sql stable security definer set search_path = public as $$
 $$;
 
 -- Startar Edge Function. p_day skickas med för sena bokningar.
-drop function if exists park_garage_sync_call(text, boolean);
-create or replace function park_garage_sync_call(p_slot text, p_force boolean default false, p_day date default null) returns bigint
+create or replace function park_garage_sync_start(p_slot text, p_force boolean default false, p_day date default null) returns bigint
 language plpgsql security definer set search_path = public, extensions as $$
 declare url text; secret text; h int := extract(hour from now() at time zone 'Europe/Stockholm');
 begin
@@ -57,7 +56,7 @@ begin
     timeout_milliseconds := 60000
   );
 end $$;
-revoke all on function park_garage_sync_call(text, boolean, date) from public, anon, authenticated;
+revoke all on function park_garage_sync_start(text, boolean, date) from public, anon, authenticated;
 
 -- Sen bokning: i skarpt läge byts det direkt i portalen i stället för att Claes får en lista
 create or replace function park_booking_notify() returns trigger
@@ -70,7 +69,7 @@ begin
 
   if park_garage_live() then
     begin
-      rid := park_garage_sync_call('late', true, new.day);
+      rid := park_garage_sync_start('late', true, new.day);
     exception when others then
       raise warning 'Garagesynk kunde inte startas: %', sqlerrm;
       rid := null;
@@ -158,7 +157,7 @@ revoke all on function park_notify_changes(boolean) from public, anon, authentic
 -- Cron-jobben anropar den nya signaturen
 select cron.unschedule('park-garage-sync-evening') where exists (select 1 from cron.job where jobname = 'park-garage-sync-evening');
 select cron.unschedule('park-garage-sync-morning') where exists (select 1 from cron.job where jobname = 'park-garage-sync-morning');
-select cron.schedule('park-garage-sync-evening', '5 16,17 * * *', $$select public.park_garage_sync_call('evening')$$);
-select cron.schedule('park-garage-sync-morning', '0 4,5 * * *',   $$select public.park_garage_sync_call('morning')$$);
+select cron.schedule('park-garage-sync-evening', '5 16,17 * * *', $$select public.park_garage_sync_start('evening')$$);
+select cron.schedule('park-garage-sync-morning', '0 4,5 * * *',   $$select public.park_garage_sync_start('morning')$$);
 
 update app_config set value = 'live' where key = 'garage_sync_mode';
